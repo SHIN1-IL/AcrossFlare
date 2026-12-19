@@ -1171,6 +1171,11 @@ function LandingNightFlight() {
           shade.sy = sy + 1;
           if (!reduced.matches && performance.now() > budget) return;
         }
+        if (!landImage) {
+          cityCtx.restore();
+          shade = null;
+          return;
+        }
         octx.putImageData(landImage, 0, 0);
         cityCtx.drawImage(landLayer, 0, 0);
 
