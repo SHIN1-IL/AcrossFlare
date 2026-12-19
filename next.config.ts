@@ -46,6 +46,15 @@ const nextConfig: NextConfig = {
         source: "/across-mark.svg",
         headers: [{ key: "Cache-Control", value: "no-store, must-revalidate" }],
       },
+      {
+        source: "/marketing/:path*",
+        headers: [
+          {
+            key: "Cache-Control",
+            value: "public, max-age=86400, stale-while-revalidate=604800",
+          },
+        ],
+      },
       ...MARKETING_CACHE_SOURCES.map((source) => ({
         source,
         headers: [

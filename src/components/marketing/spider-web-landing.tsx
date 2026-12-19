@@ -153,9 +153,21 @@ function LandingDust({ focus = "pitch" }: { focus?: "pitch" | "center" }) {
       }
     };
 
-    const tick = (now: number) => {
+    let visible = true;
+    const loop = (now: number) => {
+      frame = 0;
+      if (reduced.matches || document.hidden || !visible) return;
       paint(now);
-      frame = requestAnimationFrame(tick);
+      frame = requestAnimationFrame(loop);
+    };
+    const start = () => {
+      if (!frame && !reduced.matches && !document.hidden && visible) {
+        frame = requestAnimationFrame(loop);
+      }
+    };
+    const stop = () => {
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
     };
 
     if (reduced.matches) {
@@ -165,8 +177,23 @@ function LandingDust({ focus = "pitch" }: { focus?: "pitch" | "center" }) {
       return () => observer.disconnect();
     }
 
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
+    const io = new IntersectionObserver(([entry]) => {
+      visible = Boolean(entry?.isIntersecting);
+      if (visible) start();
+      else stop();
+    });
+    io.observe(canvas);
+    const onVis = () => {
+      if (document.hidden) stop();
+      else start();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    start();
+    return () => {
+      stop();
+      io.disconnect();
+      document.removeEventListener("visibilitychange", onVis);
+    };
   }, [focus]);
 
   return (
@@ -182,6 +209,9 @@ const CLOUD_APPROACH = 0.011;
 const EARTH_ROTATION_MS = 60_000;
 /** Full day→night cycle: 30s day + 30s night. */
 const DAY_NIGHT_MS = 60_000;
+/** Shade the globe into a small buffer. A full-viewport pass at 60fps locks the main thread. */
+const GLOBE_RADIUS_CAP = 128;
+const GLOBE_FRAME_MS = 120;
 
 /** 0 = full day, 1 = full night — slow sine dusk/dawn across the whole minute. */
 function nightAmount(now: number, frozen = false) {
@@ -884,6 +914,9 @@ function LandingNightFlight() {
     const cityCtx = cityCanvas.getContext("2d");
     const cloudCtx = cloudCanvas.getContext("2d");
     if (!cityCtx || !cloudCtx) return;
+    const viewCtx = cityCtx;
+    const globeBuf = document.createElement("canvas");
+    const globeCtx = globeBuf.getContext("2d");
 
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)");
     const clouds = Array.from({ length: 5 }, () => spawnCloud(false));
@@ -906,48 +939,120 @@ function LandingNightFlight() {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
 
-    const paintCity = (width: number, height: number, now: number) => {
-      cityCtx.clearRect(0, 0, width, height);
+    let shade: {
+      viewW: number;
+      viewH: number;
+      width: number;
+      height: number;
+      cx: number;
+      cy: number;
+      radius: number;
+      rot: number;
+      night: number;
+      day: number;
+      px: Uint8ClampedArray;
+      octx: CanvasRenderingContext2D;
+      minX: number;
+      maxX: number;
+      minY: number;
+      maxY: number;
+      r2: number;
+      sy: number;
+    } | null = null;
 
-      // Rigid body spin; light alpha is fixed so points don't shimmer with cloud cover.
-      const turn = reduced.matches ? 0 : ((now % EARTH_ROTATION_MS) / EARTH_ROTATION_MS) * Math.PI * 2;
-      const rot = -2.22 + turn;
-      const night = nightAmount(now, reduced.matches);
-      const day = 1 - night;
-      const { cx, cy, radius } = earthLayout(width, height);
-      if (!landMask) return;
+    const paintCity = (viewW: number, viewH: number, now: number) => {
+      if (!globeCtx || !landMask) return;
+      const cityCtx = globeCtx;
 
-      cityCtx.save();
-      cityCtx.beginPath();
-      cityCtx.arc(cx, cy, radius, 0, Math.PI * 2);
-      cityCtx.clip();
+      if (!shade || shade.viewW !== viewW || shade.viewH !== viewH) {
+        if (shade) cityCtx.restore();
+        const full = earthLayout(viewW, viewH);
+        const scale = Math.min(1, GLOBE_RADIUS_CAP / Math.max(1, full.radius));
+        const width = Math.max(2, Math.round(viewW * scale));
+        const height = Math.max(2, Math.round(viewH * scale));
+        if (globeBuf.width !== width || globeBuf.height !== height) {
+          globeBuf.width = width;
+          globeBuf.height = height;
+          landImage = null;
+          landLayer.width = 0;
+          landLayer.height = 0;
+        }
+        cityCtx.setTransform(1, 0, 0, 1, 0, 0);
+        cityCtx.clearRect(0, 0, width, height);
 
-      // —— Globe: blend day (sunlit blue) ↔ night (navy + city lights) ——
-      if (landLayer.width !== width || landLayer.height !== height) {
-        landLayer.width = width;
-        landLayer.height = height;
-        landLayerCtx = landLayer.getContext("2d");
-      }
-      const octx = landLayerCtx;
-      if (octx) {
+        const turn = reduced.matches ? 0 : ((now % EARTH_ROTATION_MS) / EARTH_ROTATION_MS) * Math.PI * 2;
+        const rot = -2.22 + turn;
+        const night = nightAmount(now, reduced.matches);
+        const day = 1 - night;
+        const { cx, cy, radius } = earthLayout(width, height);
+
+        cityCtx.save();
+        cityCtx.beginPath();
+        cityCtx.arc(cx, cy, radius, 0, Math.PI * 2);
+        cityCtx.clip();
+
+        if (landLayer.width !== width || landLayer.height !== height) {
+          landLayer.width = width;
+          landLayer.height = height;
+          landLayerCtx = landLayer.getContext("2d");
+        }
+        const octx = landLayerCtx;
+        if (!octx) {
+          cityCtx.restore();
+          return;
+        }
         if (!landImage || landImage.width !== width || landImage.height !== height) {
           landImage = octx.createImageData(width, height);
         } else {
           landImage.data.fill(0);
         }
-        const px = landImage.data;
-        const minX = Math.max(0, Math.floor(cx - radius));
-        const maxX = Math.min(width - 1, Math.ceil(cx + radius));
         const minY = Math.max(0, Math.floor(cy - radius));
-        const maxY = Math.min(height - 1, Math.ceil(cy + radius));
-        const r2 = radius * radius;
-        for (let sy = minY; sy <= maxY; sy += 1) {
-          for (let sx = minX; sx <= maxX; sx += 1) {
-            const dx = sx + 0.5 - cx;
-            const dy = sy + 0.5 - cy;
-            const d2 = dx * dx + dy * dy;
-            if (d2 > r2) continue;
-            const geo = unprojectOrbit(sx + 0.5, sy + 0.5, rot, cx, cy, radius);
+        shade = {
+          viewW,
+          viewH,
+          width,
+          height,
+          cx,
+          cy,
+          radius,
+          rot,
+          night,
+          day,
+          px: landImage.data,
+          octx,
+          minX: Math.max(0, Math.floor(cx - radius)),
+          maxX: Math.min(width - 1, Math.ceil(cx + radius)),
+          minY,
+          maxY: Math.min(height - 1, Math.ceil(cy + radius)),
+          r2: radius * radius,
+          sy: minY,
+        };
+      }
+
+      const {
+        width,
+        height,
+        cx,
+        cy,
+        radius,
+        rot,
+        night,
+        day,
+        px,
+        octx,
+        minX,
+        maxX,
+        maxY,
+        r2,
+      } = shade;
+      const budget = performance.now() + (reduced.matches ? 1000 : 5);
+      for (let sy = shade.sy; sy <= maxY; sy += 1) {
+        for (let sx = minX; sx <= maxX; sx += 1) {
+          const dx = sx + 0.5 - cx;
+          const dy = sy + 0.5 - cy;
+          const d2 = dx * dx + dy * dy;
+          if (d2 > r2) continue;
+          const geo = unprojectOrbit(sx + 0.5, sy + 0.5, rot, cx, cy, radius);
             if (!geo) continue;
             const edge = Math.sqrt(d2) / radius;
             const edgeFade = edge > 0.96 ? Math.max(0, 1 - (edge - 0.96) / 0.04) : 1;
@@ -1063,13 +1168,14 @@ function LandingNightFlight() {
             px[i + 2] = Math.min(255, Math.floor(b * lit));
             px[i + 3] = ai;
           }
+          shade.sy = sy + 1;
+          if (!reduced.matches && performance.now() > budget) return;
         }
         octx.putImageData(landImage, 0, 0);
         cityCtx.drawImage(landLayer, 0, 0);
-      }
 
       // Sphere veil — day sun sheen ↔ night indigo depth.
-      const shade = cityCtx.createRadialGradient(
+      const veil = cityCtx.createRadialGradient(
         cx - radius * 0.22,
         cy - radius * 0.36,
         radius * 0.1,
@@ -1077,12 +1183,12 @@ function LandingNightFlight() {
         cy,
         radius
       );
-      shade.addColorStop(0, `rgba(${Math.round(160 * day + 40 * night)}, ${Math.round(210 * day + 70 * night)}, ${Math.round(245 * day + 110 * night)}, ${0.1 * day + 0.04 * night})`);
-      shade.addColorStop(0.4, `rgba(60, 120, 180, ${0.03 * day})`);
-      shade.addColorStop(0.7, "rgba(0, 0, 0, 0)");
-      shade.addColorStop(0.88, `rgba(0, ${Math.round(8 * day + 6 * night)}, ${Math.round(20 * day + 18 * night)}, ${0.12 * day + 0.2 * night})`);
-      shade.addColorStop(1, `rgba(0, 4, 12, ${0.08 + 0.08 * night})`);
-      cityCtx.fillStyle = shade;
+      veil.addColorStop(0, `rgba(${Math.round(160 * day + 40 * night)}, ${Math.round(210 * day + 70 * night)}, ${Math.round(245 * day + 110 * night)}, ${0.1 * day + 0.04 * night})`);
+      veil.addColorStop(0.4, `rgba(60, 120, 180, ${0.03 * day})`);
+      veil.addColorStop(0.7, "rgba(0, 0, 0, 0)");
+      veil.addColorStop(0.88, `rgba(0, ${Math.round(8 * day + 6 * night)}, ${Math.round(20 * day + 18 * night)}, ${0.12 * day + 0.2 * night})`);
+      veil.addColorStop(1, `rgba(0, 4, 12, ${0.08 + 0.08 * night})`);
+      cityCtx.fillStyle = veil;
       cityCtx.beginPath();
       cityCtx.arc(cx, cy, radius, 0, Math.PI * 2);
       cityCtx.fill();
@@ -1092,8 +1198,8 @@ function LandingNightFlight() {
         cityCtx.save();
         cityCtx.imageSmoothingEnabled = false;
         cityCtx.globalCompositeOperation = "lighter";
-        for (const lamp of lights) {
-          if (!isLandLonLat(lamp.lon, lamp.lat)) continue;
+        for (let i = 0; i < lights.length; i += 2) {
+          const lamp = lights[i];
           const p = projectOrbit(lamp.lon, lamp.lat, rot, cx, cy, radius);
           if (!p) continue;
           const edge = Math.hypot(p.x - cx, p.y - cy) / radius;
@@ -1101,25 +1207,12 @@ function LandingNightFlight() {
           const edgeFade = edge > 0.92 ? Math.max(0, 1 - (edge - 0.92) / 0.075) : 1;
           const alpha =
             (0.35 + lamp.bright * 0.55) * (0.5 + p.z * 0.5) * edgeFade * night;
-          if (alpha < 0.028) continue;
-          // Half-pixel snap — stops crawl/shimmer while the globe spins.
-          const x = Math.round(p.x * 2) / 2;
-          const y = Math.round(p.y * 2) / 2;
-          const core = 0.28 + lamp.size * 0.55;
-          if (lamp.bright > 0.55 && core > 0.4) {
-            const haloR = core * 2.1;
-            const halo = cityCtx.createRadialGradient(x, y, 0, x, y, haloR);
-            halo.addColorStop(0, `rgba(255, 140, 55, ${Math.min(0.28, alpha * 0.32)})`);
-            halo.addColorStop(0.55, `rgba(255, 110, 40, ${Math.min(0.12, alpha * 0.14)})`);
-            halo.addColorStop(1, "rgba(180, 60, 20, 0)");
-            cityCtx.fillStyle = halo;
-            cityCtx.beginPath();
-            cityCtx.arc(x, y, haloR, 0, Math.PI * 2);
-            cityCtx.fill();
-          }
-          // Warm pin-prick core (real night-Earth sodium look).
+          if (alpha < 0.05) continue;
+          const x = Math.round(p.x);
+          const y = Math.round(p.y);
+          const core = (lamp.bright > 0.55 ? 1.2 : 0.75) + lamp.size;
           cityCtx.fillStyle = `rgba(255, ${Math.round(150 + lamp.bright * 40)}, ${Math.round(70 + lamp.bright * 30)}, ${Math.min(0.95, alpha)})`;
-          cityCtx.fillRect(x - core * 0.45, y - core * 0.45, core * 0.9, core * 0.9);
+          cityCtx.fillRect(x, y, core, core);
         }
         cityCtx.restore();
       }
@@ -1176,6 +1269,11 @@ function LandingNightFlight() {
         cityCtx.fill();
       }
       cityCtx.restore();
+
+      viewCtx.clearRect(0, 0, viewW, viewH);
+      viewCtx.imageSmoothingEnabled = true;
+      viewCtx.drawImage(globeBuf, 0, 0, viewW, viewH);
+      shade = null;
     };
 
     const paintClouds = (width: number, height: number, now: number, dt: number, moving: boolean) => {
@@ -1237,45 +1335,94 @@ function LandingNightFlight() {
       return Math.max(0.75, Math.min(1, (1 - cover * 0.25) * (0.7 + weather * 0.35)));
     };
 
+    let lastCity = -Infinity;
+    let seenW = 0;
+    let seenH = 0;
+    let visible = true;
+
     const paint = (now: number) => {
       const width = cityCanvas.clientWidth;
       const height = cityCanvas.clientHeight;
       if (width < 2 || height < 2) return;
       const dt = Math.min(0.05, (now - last) / 1000);
       last = now;
-      resize(cityCanvas, cityCtx, width, height);
-      resize(cloudCanvas, cloudCtx, width, height);
-
-      const moving = !reduced.matches;
+      const resized = width !== seenW || height !== seenH;
+      if (resized) {
+        seenW = width;
+        seenH = height;
+        resize(cityCanvas, viewCtx, width, height);
+        resize(cloudCanvas, cloudCtx, width, height);
+        lastCity = -Infinity;
+      }
+      const moving = !reduced.matches && !document.hidden && visible;
       paintClouds(width, height, now, dt, moving);
-      paintCity(width, height, now);
+      if (shade || resized || now - lastCity >= GLOBE_FRAME_MS) {
+        if (!shade) lastCity = now;
+        paintCity(width, height, now);
+      }
     };
 
-    const tick = (now: number) => {
+    const stop = () => {
+      if (frame) cancelAnimationFrame(frame);
+      frame = 0;
+    };
+    const loop = (now: number) => {
+      frame = 0;
+      if (cancelled || reduced.matches || document.hidden || !visible) return;
       paint(now);
-      frame = requestAnimationFrame(tick);
+      frame = requestAnimationFrame(loop);
+    };
+    const start = () => {
+      if (cancelled || reduced.matches || document.hidden || !visible || frame) return;
+      frame = requestAnimationFrame(loop);
     };
 
+    let lightTimer = 0;
+    let lightIdle = 0;
     void ensureEarthMasks().then(() => {
       if (cancelled) return;
-      // Build lights after mask so land tests match real coasts.
-      lights = buildOrbitMap();
-      if (reduced.matches) {
+      paint(performance.now());
+      const buildLights = () => {
+        if (cancelled) return;
+        lights = buildOrbitMap();
+        lastCity = -Infinity;
         paint(performance.now());
-        return;
+        start();
+      };
+      if (typeof requestIdleCallback === "function") {
+        lightIdle = requestIdleCallback(buildLights, { timeout: 1200 });
+      } else {
+        lightTimer = window.setTimeout(buildLights, 50);
       }
-      frame = requestAnimationFrame(tick);
     });
 
+    const io = new IntersectionObserver(([entry]) => {
+      visible = Boolean(entry?.isIntersecting);
+      if (visible) start();
+      else stop();
+    });
+    io.observe(cityCanvas);
+    const onVis = () => {
+      if (document.hidden) stop();
+      else start();
+    };
+    document.addEventListener("visibilitychange", onVis);
+
     const observer = new ResizeObserver(() => {
-      if (landMask) paint(performance.now());
+      if (!landMask) return;
+      lastCity = -Infinity;
+      paint(performance.now());
     });
     observer.observe(cityCanvas);
 
     return () => {
       cancelled = true;
+      stop();
+      if (lightTimer) window.clearTimeout(lightTimer);
+      if (lightIdle && typeof cancelIdleCallback === "function") cancelIdleCallback(lightIdle);
+      io.disconnect();
       observer.disconnect();
-      cancelAnimationFrame(frame);
+      document.removeEventListener("visibilitychange", onVis);
     };
   }, []);
 
@@ -1616,6 +1763,7 @@ function HeroVideoLanding({
   const [videoReady, setVideoReady] = useState(false);
   const [captionId, setCaptionId] = useState<HeroCaptionId | null>(null);
   const [film, setFilm] = useState(!hold);
+  const [near, setNear] = useState(!hold);
   const restingRef = useRef(false);
 
   useEffect(() => {
@@ -1629,6 +1777,20 @@ function HeroVideoLanding({
     media.addEventListener("change", apply);
     return () => media.removeEventListener("change", apply);
   }, []);
+
+  useEffect(() => {
+    if (!hold) return;
+    const section = sectionRef.current;
+    if (!section) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting) setNear(true);
+      },
+      { rootMargin: "320px 0px" }
+    );
+    observer.observe(section);
+    return () => observer.disconnect();
+  }, [hold]);
 
   useEffect(() => {
     if (!hold || reduced || failed || film) return;
@@ -1804,8 +1966,8 @@ function HeroVideoLanding({
         className
       )}
     >
-      {failed || !film || !videoReady ? <OriginalHeroStill /> : null}
-      {failed ? null : (
+      {failed || !film || !videoReady ? (!hold || near ? <OriginalHeroStill /> : null) : null}
+      {failed || (hold && !film) ? null : (
         <video
           ref={videoRef}
           className={cn(
@@ -1814,7 +1976,7 @@ function HeroVideoLanding({
           )}
           muted
           playsInline
-          preload="metadata"
+          preload={hold ? "none" : "metadata"}
           onError={() => {
             setFailed(true);
             onFinished?.();
