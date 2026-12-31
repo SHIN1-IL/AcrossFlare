@@ -9,8 +9,9 @@ import { HybridTeamLimits } from "@/components/admin/hybrid-team-limits";
 import { NodeBundleBanner } from "@/components/admin/node-bundle-banner";
 import { KaringConnectPanel } from "@/components/app/karing-connect-panel";
 import { StatusPill } from "@/components/app/status-pill";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { cn } from "@/lib/utils";
 import { useAdmin } from "@/hooks/use-admin";
 import { customerServicesForNodes } from "@/lib/admin-state";
 import { REALITY_DEST_HOST } from "@/lib/provision/reality";
@@ -74,10 +75,12 @@ export function NodeManager({
   product,
   service,
   bootstrapRequest,
+  manualPanelReady = false,
 }: {
   product: ProductId;
   service: AdminServiceId;
   bootstrapRequest?: { poolId: string; role: NodeRole } | null;
+  manualPanelReady?: boolean;
 }) {
   const t = useTranslations("admin");
   const locale = useLocale();
@@ -396,6 +399,27 @@ export function NodeManager({
           </div>
         }
       />
+
+      {service === "workspace" ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-surface px-4 py-3">
+          <div>
+            <p className="font-medium text-foreground">{t("manualExceptionTitle")}</p>
+            <p className="mt-1 text-sm text-muted-foreground">
+              {manualPanelReady ? t("manualExceptionHint") : t("manualExceptionMissing")}
+            </p>
+          </div>
+          {manualPanelReady ? (
+            <a
+              href="/api/v1/admin/workspace/manual-panel"
+              target="_blank"
+              rel="noopener noreferrer"
+              className={cn(buttonVariants(), "rounded-[10px]")}
+            >
+              {t("manualExceptionOpen")}
+            </a>
+          ) : null}
+        </div>
+      ) : null}
 
       <CapacityAlerts
         pools={poolsForProduct}

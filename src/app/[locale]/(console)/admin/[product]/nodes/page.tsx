@@ -3,6 +3,7 @@ import { NodeManager } from "@/components/admin/node-manager";
 import { requireAdminPage } from "@/lib/admin-auth";
 import { resolveAdminProduct } from "@/lib/admin-product";
 import type { NodeRole } from "@/lib/admin";
+import { workspaceManualPanelUrl } from "@/lib/workspace-manual-panel";
 
 export default async function AdminNodesPage({
   params,
@@ -23,6 +24,7 @@ export default async function AdminNodesPage({
       bootstrapRequest={
         query.bootstrap === "1" ? { poolId: query.pool ?? "", role } : null
       }
+      manualPanelReady={service === "workspace" && Boolean(workspaceManualPanelUrl())}
     />
   );
 }
