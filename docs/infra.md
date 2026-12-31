@@ -11,7 +11,7 @@ Internet → Cloudflare (Proxy, SSL Full Strict, WAF) → origin Caddy :443 →
 
 Local development is unchanged: `npm run db:up` + `npm run dev`.
 
-Target: keep steady origin containers under **~830MB RAM caps** on the **2GB Vultr** VPS (+ **1GB swap** via `sh infra/scripts/setup-swap.sh`). Marketing HTML still uses Cloudflare HIT + warm cron so Free PoPs do not hammer the origin. Optional later: **4GB** if `/app`/`/admin` load grows.
+Target: keep steady origin containers under **~896MB RAM caps** on the **2GB Vultr** VPS (+ **1GB swap** via `sh infra/scripts/setup-swap.sh`). Caddy is capped at 96MB so TLS is not stuck reclaiming a 32MB limit. `backup-init` chowns `/var/syncthing` to `1001:1001` so Syncthing can write `config/cert.pem`. Marketing HTML still uses Cloudflare HIT + warm cron so Free PoPs do not hammer the origin. Optional later: **4GB** if `/app`/`/admin` load grows.
 
 ## Cloudflare
 

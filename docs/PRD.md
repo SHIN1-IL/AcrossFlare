@@ -33,11 +33,11 @@
 |---|---|
 | Vaultwarden | ~40MB |
 | Syncthing | ~60MB |
-| Caddy | ~20MB |
+| Caddy | ~96MB (capped) |
 | FastAPI | ~40MB |
 | Next.js web | ~384–512MB (capped) |
 | PostgreSQL (tiny) | ~64–96MB |
-| **합계** | **~830MB steady caps on 2GB host** (+ Swap 1GB; marketing via CF edge) |
+| **합계** | **~896MB steady caps on 2GB host** (+ Swap 1GB; marketing via CF edge) |
 
 제거된 스택: Nextcloud, PHP-FPM, MariaDB/MySQL(Nextcloud용), Redis.
 

@@ -20,7 +20,8 @@ x-logging: &default-logging
     max-file: "3"
 
 services:
-  # 2GB Vultr origin (~830MB steady container caps + OS headroom). Edge warm still required for marketing HIT.
+  # 2GB Vultr origin (~896MB steady container caps + OS headroom). Edge warm still required for marketing HIT.
+  # Caddy needs ~96MB: a 32MB cap kept the process in reclaim and made origin HTTPS stall.
   postgres:
     image: postgres:16-alpine
     container_name: acrossflare-postgres
@@ -131,10 +132,10 @@ services:
       [
         "sh",
         "-c",
-        "mkdir -p /data/backups && if [ -d /source/users ]; then cp -a -n /source/users/. /data/backups/; fi && chown -R 1001:1001 /data/backups",
+        "mkdir -p /data/backups /syncthing/config && if [ -d /syncthing/users ]; then cp -a -n /syncthing/users/. /data/backups/; fi && chown -R 1001:1001 /data/backups /syncthing",
       ]
     volumes:
-      - syncthing_data:/source:ro
+      - syncthing_data:/syncthing
       - backup_data:/data/backups
     restart: "no"
     networks: [origin]
@@ -245,7 +246,8 @@ services:
     volumes:
       - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - ./infra/certs:/etc/caddy/certs:ro
-    mem_limit: 32m
+    mem_limit: 96m
+    memswap_limit: 96m
     networks: [origin]
     logging: *default-logging
     profiles: ["origin"]
